@@ -123,5 +123,29 @@ def get_earnings():
     log(f"earnings saved for {len(out)} tickers ({sum(1 for v in out.values() if v)} non-empty), {failed} failed")
 
 
+def fetch_mcap(t):
+    for attempt in range(3):
+        try:
+            return t, yf.Ticker(t).info.get("marketCap")
+        except Exception:  # noqa: BLE001
+            time.sleep(3 * (attempt + 1))
+    return t, None
+
+
+def get_market_caps():
+    """Today's market cap for every ever-liquid stock. The backtest turns this into an
+    approximate past market cap: (today's cap / today's price) x that day's price."""
+    names = ever_liquid()
+    out = {}
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for k, (t, cap) in enumerate(ex.map(fetch_mcap, names)):
+            if cap:
+                out[t] = cap
+            if k % 500 == 0:
+                log(f"{k}/{len(names)} market caps done")
+    (OUT / "marketcap_now.json").write_text(json.dumps(out))
+    log(f"market caps saved for {len(out)} of {len(names)} tickers")
+
+
 if __name__ == "__main__":
-    {"prices": get_prices, "earnings": get_earnings}[sys.argv[1]]()
+    {"prices": get_prices, "earnings": get_earnings, "mcap": get_market_caps}[sys.argv[1]]()
