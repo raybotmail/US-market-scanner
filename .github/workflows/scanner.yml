@@ -1,6 +1,3 @@
-
-scanner.yml (place in .github/workflows/)
-100%
 name: market-scanner
 
 # The repository is public: the scan RULES are visible, but results go privately to Google Drive
@@ -88,4 +85,3 @@ jobs:
         with:
           path: data/marketcap.json
           key: mcap-${{ github.run_id }}
-Displaying scanner.yml (place in .github/workflows/).
