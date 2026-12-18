@@ -109,17 +109,18 @@ def load_universe():
         text = retry(lambda: requests.get(base + name, timeout=30).text)
         if text is None:
             raise RuntimeError(f"could not download {name}")
-        df = pd.read_csv(io.StringIO(text), sep="|")
+        # dtype=str + keep_default_na=False: tickers such as "NA" or "NAN" must stay text, not "missing"
+        df = pd.read_csv(io.StringIO(text), sep="|", dtype=str, keep_default_na=False)
         df = df[~df[sym_col].astype(str).str.startswith("File Creation Time")]
         df = df[df["Test Issue"] == "N"]
         df = df[df["ETF"] == "N"]
         if "Financial Status" in df.columns:
-            df = df[df["Financial Status"].fillna("N") == "N"]
+            df = df[df["Financial Status"].isin(["N", ""])]
         names = df["Security Name"].astype(str).str.lower()
         df = df[~names.apply(lambda n: any(w in n for w in EXCLUDE_WORDS))]
         frames.append(pd.DataFrame({"symbol": df[sym_col].astype(str), "name": df["Security Name"]}))
     uni = pd.concat(frames).drop_duplicates("symbol")
-    uni = uni[~uni["symbol"].str.contains(r"\$", regex=True)]
+    uni = uni[(uni["symbol"].str.len() > 0) & ~uni["symbol"].str.contains(r"\$", regex=True)]
     uni["yf"] = uni["symbol"].str.replace(".", "-", regex=False)  # BRK.B -> BRK-B for Yahoo
     log(f"universe: {len(uni)} ordinary shares")
     return uni
