@@ -167,8 +167,12 @@ def job_prep():
         raise RuntimeError(f"prep degraded: {fail_share:.0%} of batches failed")
     n = SETTINGS["lookback_days"]
     rows = {}
+    today = datetime.now(NY).date()
     for t, df in bars.items():
         df = df.dropna(subset=["Close", "Volume"])
+        # Keep completed past sessions only, so "previous close", 20-day highs/lows and average
+        # volume never include today's bar, even if prep is run by hand after the market opens.
+        df = df[[d.date() < today for d in df.index]]
         if len(df) < n + 15:
             continue
         last = df.iloc[-n:]
