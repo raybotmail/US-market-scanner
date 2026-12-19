@@ -58,26 +58,16 @@ jobs:
         env:
           ROUTINE_FIRE_URL: ${{ secrets.ROUTINE_FIRE_URL }}
           ROUTINE_FIRE_TOKEN: ${{ secrets.ROUTINE_FIRE_TOKEN }}
-          RUN_TIME: ${{ steps.agent.outputs.run_time }}
         run: |
           if [ -z "$ROUTINE_FIRE_URL" ] || [ -z "$ROUTINE_FIRE_TOKEN" ]; then
             echo "Claude check not configured (secrets missing); e-mail only"; exit 0
           fi
-          fire() {  # $1 = JSON body; prints HTTP code, keeps the reply (an error message, never the token) in reply.json
-            curl -s -o reply.json -w "%{http_code}" -X POST "$(echo "$ROUTINE_FIRE_URL" | tr -d '[:space:]')" \
-              -H "Authorization: Bearer $(echo "$ROUTINE_FIRE_TOKEN" | tr -d '[:space:]')" \
-              -H "anthropic-version: 2023-06-01" \
-              -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
-              -H "Content-Type: application/json" \
-              -d "$1"
-          }
-          code=$(fire "{\"text\": \"4h RSI agent run $RUN_TIME ET finished with something to report\"}")
+          # The task runs only its saved prompt: the API refuses any added text, so send no body.
+          code=$(curl -s -o reply.json -w "%{http_code}" -X POST "$(echo "$ROUTINE_FIRE_URL" | tr -d '[:space:]')" \
+            -H "Authorization: Bearer $(echo "$ROUTINE_FIRE_TOKEN" | tr -d '[:space:]')" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01")
           echo "Claude check request: HTTP $code"
-          if [ "$code" != "200" ]; then
-            jq -r '.error.type + ": " + .error.message' reply.json 2>/dev/null || true
-            code=$(fire "{}")   # some tasks refuse extra text; try once without it
-            echo "Retry without text: HTTP $code"
-            [ "$code" = "200" ] || jq -r '.error.type + ": " + .error.message' reply.json 2>/dev/null || true
-          fi
+          [ "$code" = "200" ] || jq -r '.error.type + ": " + .error.message' reply.json 2>/dev/null || true
           rm -f reply.json
           [ "$code" = "200" ] || exit 1
