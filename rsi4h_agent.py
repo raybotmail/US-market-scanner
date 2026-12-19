@@ -13,7 +13,8 @@ Rules (Mainak, 19/12/2026)
   Trend    EMA20 > EMA100: buys only. EMA20 < EMA100: shorts only.
   Trigger  Buy: in an uptrend RSI(14) closes < 30, later closes > 50 while the uptrend holds; a trend flip
            first cancels the setup. Short: mirror (RSI > 70, then < 50, in a downtrend).
-           Enter at the open of the next 4-hour candle.
+           Enter at the open of the next 4-hour candle. On Mainak's go the entry is a MARKET order placed at once
+           (Mainak 19/12/2026); the proposal shows a reference price only and there is no price-drift check.
   Size     1% of buying power / price, rounded down (Mainak 19/12/2026: the only sizing rule). Mainak sets
            the final size.
            One position per stock; total positions <= 2x account.
@@ -64,7 +65,6 @@ RULES = {
     "mandate_cap_pct_bp": 0.01,       # mandate rule 4: max 1% of buying power per trade
     "max_gross_x_account": 2.0,
     "adverse_alert_pct": 5.0,         # mandate rule 6
-    "max_price_diff_pct": 0.5,        # yfinance vs Finnhub, and price drift before execution
     "history_period": "1y",           # 1-hour candles; ~500 four-hour candles
 }
 EXAMPLE_ACCOUNT = 100_000.0           # used only when no account figure is supplied; always labelled
@@ -232,11 +232,11 @@ def build_proposal(t, sig, df, info, acc, bp, acc_src, gross_open, earn, earn_kn
         blocks.append("size is an example: fetch buying power from broker first")
     reason = ("RSI dip<30 recovered >50, EMA20>100" if s == 1 else "RSI pop>70 fell <50, EMA20<100")
     value = head * ref
-    line = (f"{side} | {t.replace('-', '.')} | {head} | ${ref:,.2f} | ${value:,.0f} ({value / bp * 100:.1f}% BP) | {reason}")
+    line = (f"{side} | {t.replace('-', '.')} | {head} | MKT (ref ${ref:,.2f}) | ${value:,.0f} ({value / bp * 100:.1f}% BP) | {reason}")
     return {
         "ticker": t.replace("-", "."), "side": side, "signal_candle": str(df.index[-1]),
         "signal_candle_close_time": str(last["end"]), "reference_price": round(ref, 2),
-        "limit_price": round(ref, 2), "atr14_4h": round(atr, 4),
+        "order_type": "market", "atr14_4h": round(atr, 4),
         "rsi14": round(float(last["rsi"]), 1), "ema20": round(float(last["ema_fast"]), 2), "ema100": round(float(last["ema_slow"]), 2),
         "shares_1pct_bp": cap_sh, "shares_room_under_2x": room_sh, "suggested_shares": head,
         "stop_reference_not_placed": round(ref - s * r["stop_atr"] * atr, 2),
@@ -435,9 +435,6 @@ def main():
             p = build_proposal(t, sig, df, uni[t], acc, bp, acc_src, gross_open, ed, known)
             q = retry(lambda: finnhub_quote(sym), attempts=2, waits=(2,)) if FINNHUB_KEY else None
             p["check_price"], p["check_time"], p["check_source"] = q if q else (None, None, None)
-            if q and abs(q[0] / p["reference_price"] - 1) * 100 > RULES["max_price_diff_pct"]:
-                p["blocked"].append(f"live price {q[0]} moved >0.5% from candle close: re-propose at execution")
-                p["status"] = "NOT READY: " + "; ".join(p["blocked"])
             result["proposals"].append(p)
             gross_open += p["suggested_shares"] * p["reference_price"]
             time.sleep(1.1)
