@@ -287,6 +287,46 @@ def monitor(pos, hourly, now):
             "trail_level_report_only": None if level is None else round(level, 2), "alerts": alerts}
 
 
+# ---------------------------------------------------------------- alert e-mail
+def alert_email(result, md):
+    """Subject and body of the alert e-mail, or None when nothing needs Mainak's attention.
+
+    Sent for: any proposal (ready or NOT READY), any open-position alert, or a run that did not complete
+    normally. Quiet runs send nothing. The Drive bridge sends it to the bridge owner's own Gmail only."""
+    props = result["proposals"]
+    alerts = [m for m in result["positions"] if m.get("alerts")]
+    bad = result["status"] != "ok"
+    if not (props or alerts or bad):
+        return None
+    parts = []
+    if props:
+        ready = sum(p["status"] == "PROPOSAL" for p in props)
+        parts.append(f"{len(props)} proposal{'s' if len(props) > 1 else ''} ({ready} ready)")
+    if alerts:
+        parts.append(f"{len(alerts)} position alert{'s' if len(alerts) > 1 else ''}")
+    if bad:
+        parts.append(f"run status: {result['status'][:60]}")
+    first = props[0]["proposal_line"] if props else (f"{alerts[0]['ticker']}: {alerts[0]['alerts'][0]}" if alerts else "")
+    subject = f"RSI 4h agent {result['run_time'][11:]} ET: {', '.join(parts)}" + (f" | {first}" if first else "")
+    body = ("Nothing has been or will be traded. To act, open the Hedge Fund project in Claude and reply "
+            "\"yes\" to the specific trade; Claude re-checks price, buying power and borrow first.\n\n" + md)
+    return subject[:240], body
+
+
+def send_alert(result, md, local):
+    msg = alert_email(result, md)
+    if msg is None:
+        log("no proposal, alert or problem: no e-mail")
+        return
+    if local:
+        print("---- alert e-mail (local dry run, not sent) ----\n" + msg[0] + "\n\n" + msg[1])
+        return
+    if retry(lambda: drive_call({"action": "notify", "subject": msg[0], "body": msg[1]})) is None:
+        # failing the job makes GitHub send its own "run failed" e-mail, so the alert is never silently lost
+        raise SystemExit("results saved to Drive but the alert e-mail could not be sent")
+    log("alert e-mail sent")
+
+
 # ---------------------------------------------------------------- output
 def write(result, local):
     now = datetime.now(NY)
@@ -316,6 +356,7 @@ def write(result, local):
         (out / "latest.json").write_text(text)
         (out / "latest.md").write_text(md)
         log(f"written to {out.resolve()}")
+        send_alert(result, md, local)
         return
     files = [{"name": "rsi4h_latest.json", "content": text, "subfolder": SUBFOLDER},
              {"name": "rsi4h_latest.md", "content": md, "subfolder": SUBFOLDER},
@@ -323,6 +364,7 @@ def write(result, local):
     if retry(lambda: drive_call({"action": "save", "files": files})) is None:
         raise SystemExit("could not save results to Google Drive")
     log(f"saved to Drive, status {result['status']}")
+    send_alert(result, md, local)
 
 
 def main():
