@@ -1,8 +1,66 @@
 # Backtest report: short-term entry strategies for the 02 Orchestrator (19/12/2026)
 
-This report covers three rounds of tests. Round 3, your hourly EMA trend + 20-candle breakout rules, is the latest and comes first. Rounds 2 and 1 follow.
+This report covers four rounds of tests. Round 4, your hourly rules with 1% ATR sizing and a +2 ATR target held without a stop, is the latest and comes first.
 
-## Answer first (round 3: 1-hour EMA 20/100 trend filter + 20-candle breakout)
+## Round 4: hourly EMA 20/100 + 20-candle breakout, 1% risk per ATR, +2 ATR target, no stop
+
+### Answer first
+**My recommendation is not to trade this. Holding without a stop turned an account that looked like it was winning into one carrying large hidden losses.**
+- **Headline result:** over 03/02/2025 to 18/12/2026, a $100,000 account ended at $105,300 (+5.3%), while SPY made +24.1%. On the way, the account fell 47% from its peak (low on 13/05/2026).
+- **Every closed trade was a winner (123 of 123), but that is misleading.** Trades only close when they win. The 13 trades still open at the end were losing $125,700 between them, more than the account's entire value. They had gone a median 16.7 ATR against the entry (worst 44 ATR), and had been open a median of 101 trading days (oldest 448).
+- **Realised gains of +$147,100 were almost cancelled by those open losses.** If those 13 were closed today, the two years would show almost nothing for a 47% drawdown.
+- **With the 1 ATR stop enforced (1:2 reward to risk), it was worse:** 69% of 1,737 trades were stopped out, and the account lost 95% by May 2026. With costs, a 1:2 trade on an hourly ATR needs about a 41% win rate to break even. It achieved 31%.
+- **Using a daily ATR instead of an hourly one:** with no stop, the account lost 25%, and two margin calls (02/05/2025 and 06/05/2026) force-sold 40 positions at a loss. With a 1 ATR stop it lost 67%.
+
+**Conflict with your mandate:** the mandate caps each trade at 1% of buying power. Risking 1% of the account against a 1-hour ATR (median 0.9% of the share price) means a position of about 110% of the account per trade. These two rules cannot both apply. This test followed your new instruction, capped by the broker's 2× margin limit. Please confirm which rule you want before anything goes live.
+
+### How the test worked
+- **Entries:** exactly as in round 3. Large caps only; 1-hour candles; buys only when EMA20 is above EMA100, shorts only when below; signal when a candle closes beyond the previous 20 candles' high or low; entry at the next candle's open. A stock reporting earnings within about a week of the signal was skipped.
+- **ATR:** 14-period ATR (average true range) of 1-hour candles, measured on the signal candle. This is the natural choice for a 1-hour system. The daily 14-day ATR was run as a comparison.
+- **Size:** shares = 1% of current account value ÷ ATR, rounded down, so a 1 ATR move against the trade costs 1% of the account.
+- **Exit:** at +2 ATR (profit target). Main case: no stop, so the trade stays open until the target is hit, however long that takes. Comparison: a stop at 1 ATR against the trade.
+- **Account:** starts at $100,000, one position per stock, signals ranked by volume surge. Total positions may not exceed 2× the account (the usual overnight margin limit), and new trades are cut down or skipped when there is no room. If the account falls below 30% of the value of its open positions, the broker sells everything (a margin call).
+- **Costs:** 0.20% of position value per round trip; shorts pay a 1% yearly borrow fee; money borrowed on margin costs 6% a year.
+
+### Results
+
+| Version | End value of $100k | Total return | Worst fall | Trades | Hit target | Stopped / forced out | Still open at end |
+|---|---|---|---|---|---|---|---|
+| **Hourly ATR, no stop (your rules)** | $105,300 | +5.3% | –46.9% | 136 | 123 | 0 | 13 |
+| Hourly ATR, 1 ATR stop | $5,000 (simulation stopped May 2026) | –95.0% | –94.9% | 1,737 | 537 | 1,195 stopped | 5 |
+| Daily ATR, no stop | $74,800 | –25.2% | –55.3% | 203 | 145 | 40 sold in 2 margin calls | 18 |
+| Daily ATR, 1 ATR stop | $33,200 | –66.8% | –70.3% | 1,297 | 440 | 843 stopped | 14 |
+| SPY buy and hold | $124,100 | +24.1% | –18.8% | – | – | – | – |
+
+**Account value at the end of each quarter (hourly ATR, no stop):** 2025 Q1 $97,400; Q2 $118,200; Q3 $150,600; Q4 $151,800; 2026 Q1 $109,900; Q2 $98,700; Q3 $107,400; Q4 $105,300. The gains came early in 2025. Since then, the stuck trades have been eating them.
+
+### What holding without a stop does (hourly ATR, no stop)
+- **Time to target:** median 22 trading hours (about 3 days). Only 7% hit the target the same day. 1 in 10 took 38 trading days or more.
+- **Worst point of each trade before it closed:** the median trade went 2.4 ATR against you, about 1% of the account at the size actually taken (the margin limit often cut positions below the planned size). 40% of trades went 3 ATR or more against you. 1 in 10 went 15 ATR or more, about 6% of the account. The worst trade went 57 ATR against you. The largest paper loss on a single position was 39% of the account.
+- **Trades still open at the end:** 13 (5 buys, 8 shorts), with a combined paper loss of $125,700. Median 16.7 ATR against, worst 44 ATR, median 101 trading days open.
+- **Capital gets locked up:** stuck positions used up the margin, so about 152,000 later signals had to be skipped and only 136 trades were taken in two years. A stuck trade costs you its own loss and also every trade you can no longer take.
+- **The "1% risk" no longer means 1%:** without a stop, the most a trade can lose is not capped. For a short, there is no ceiling at all, since a rising share price can keep rising.
+
+In plain terms, removing the stop does not remove losses. It postpones them and keeps them off the closed-trade record. The win rate looks perfect, but the risk sits in a few positions that keep getting worse. With leverage, one bad run can trigger a margin call, as it did twice in the daily-ATR version. The broker then sells at the worst moment instead of you choosing when.
+
+### Why the 1:2 stop version also fails
+On a 1-hour chart, 1 ATR is only about 0.9% of the share price, which is within normal hourly noise, so most trades are stopped out quickly. Costs of 0.20% per trade are about 0.22 ATR, which shrinks the reward to about 1.8 ATR and grows the risk to about 1.2 ATR. That raises the break-even win rate from 33% to about 41%. The entry signal only reached 31%. This matches round 3: the breakout entry has no edge to start with.
+
+### Limits of round 4
+- Only about 2 years of hourly data (from December 2024), so no 2018/2020/2022-type bear market. The April 2025 sell-off is the only real stress test.
+- The no-stop result depends on a handful of trades. A different start date or a couple of different stocks could swing the headline figure by tens of percent either way. The pattern of a perfect closed-trade win rate alongside large open losses does not depend on the start date.
+- Fills are assumed at the target or stop price (or the next open if price gapped through). Fast markets would fill worse.
+- Large caps that collapsed and left the market are missing (survivorship). With no stop, that hides exactly the cases that would hurt most.
+
+---
+
+# Earlier rounds
+
+
+
+## Round 3: 1-hour EMA 20/100 trend filter + 20-candle breakout, fixed holds
+
+### Answer first
 **My recommendation is not to trade this strategy. Not one of the 432 variants tested made money after costs.**
 - **Your rules as described:** buy only when the 20-hour EMA is above the 100-hour EMA, short only when it is below, and enter when a 1-hour candle closes beyond the previous 20 candles' high or low. They lost about 0.25% per trade on same-day and 1-day holds, and more on longer holds. Shorts lost more than buys.
 - **Before any costs it was already slightly negative** (about –0.04% per trade on same-day and 1-day holds). The breakout has no edge to start with, so cheaper trading would not fix it.
@@ -15,7 +73,7 @@ This report covers three rounds of tests. Round 3, your hourly EMA trend + 20-ca
 
 **Across all three rounds, the conclusion is the same.** None of the simple, mechanical entry rules tested (daily pullback, daily breakout, mirrored shorts, large caps, SPY regime filter, hourly EMA trend breakout) beat the 0.20% round-trip cost. The orchestrator should stay in report-only mode with "no trade" as the default. Any future idea should have its rules fixed before testing.
 
-## Round 3: what was tested
+### What was tested
 - **Data:** I reused the cached daily data and earnings dates. The only new download was 1-hour candles for the 970 stocks that were large (estimated market cap of $10B or more) and liquid at any point in the last two years. About 700 qualified on a typical day, judged on the previous day's figures.
 - **Candles:** regular hours only, 7 a day (09:30, 10:30 … 15:30, the last one half an hour).
 - **Trend filter:** exponential moving averages (EMAs) of the hourly close. The voice note said "200 and 100" once but described the rule as 20 against 100, so 20/100 is the main case and 20/200 a variant. "No filter" takes every breakout in either direction, to show whether the filter adds anything.
@@ -25,7 +83,7 @@ This report covers three rounds of tests. Round 3, your hourly EMA trend + 20-ca
 - **Costs:** 0.20% per round trip; shorts also pay 1% a year borrow for each night held.
 - **Earnings:** trades with earnings between entry and exit were skipped (main case). I also ran a version with no earnings filter.
 
-#### Average result per trade after costs (entry at the next candle's open, no stop, earnings filter on; trades in brackets)
+##### Average result per trade after costs (entry at the next candle's open, no stop, earnings filter on; trades in brackets)
 
 | Version | Side | Same day | 1 day | 2 days | 3 days | 5 days | EMA cross / opposite break |
 |---|---|---|---|---|---|---|---|
@@ -41,7 +99,7 @@ This report covers three rounds of tests. Round 3, your hourly EMA trend + 20-ca
 
 Before costs (same rows as above, EMA 20/100 filter): buy Same day –0.04%, 1 day –0.04%, 2 days –0.09%; short Same day –0.07%, 1 day –0.04%, 2 days –0.15%.
 
-#### Win rate and average win/loss (EMA 20/100 filter, 1-day hold, entry next candle)
+##### Win rate and average win/loss (EMA 20/100 filter, 1-day hold, entry next candle)
 
 | Side | Trades | Win rate | Average win | Average loss | Expectancy |
 |---|---|---|---|---|---|
@@ -49,13 +107,13 @@ Before costs (same rows as above, EMA 20/100 filter): buy Same day –0.04%, 1 d
 | Short | 30,073 | 45% | +2.16% | –2.18% | –0.25% |
 | Combined | 65,615 | 45% | +1.96% | –2.03% | –0.25% |
 
-#### Quarter by quarter (EMA 20/100 filter, combined buy and short, 1-day hold)
+##### Quarter by quarter (EMA 20/100 filter, combined buy and short, 1-day hold)
 
 | 2025Q1 | 2025Q2 | 2025Q3 | 2025Q4 | 2026Q1 | 2026Q2 | 2026Q3 | 2026Q4 |
 |---|---|---|---|---|---|---|---|
 | –0.29% | –0.19% | –0.23% | –0.27% | –0.27% | –0.17% | –0.30% | –0.28% |
 
-#### Portfolio vs SPY, 03/02/2025 to 18/12/2026 (3 positions max, a third each, EMA 20/100 filter)
+##### Portfolio vs SPY, 03/02/2025 to 18/12/2026 (3 positions max, a third each, EMA 20/100 filter)
 
 | Version | Yearly return | Worst fall |
 |---|---|---|
@@ -86,9 +144,9 @@ Notes on round 3:
 - One stock can trigger several times in a row. The trade counts allow one open position per stock at a time.
 
 
-# Round 2 (daily candles): pullback vs breakout, longs and shorts, large caps
+## Round 2 (daily candles): pullback vs breakout, longs and shorts, large caps
 
-### Answer first
+#### Answer first
 **My recommendation is still to use neither strategy, long or short, as an entry rule for the 02 Orchestrator.**
 - **Shorts make it worse, not better.** Every mirrored short rule lost money after costs at every hold length from 1 to 10 days, typically –0.1% to –0.7% per trade. The breakdown short was the worst rule in the whole test.
 - **Large caps only (estimated market cap of $10 billion or more) did not change the picture.** Breakout longs still lost about –0.2% per trade. Pullback longs still lost at 1–3 day holds.
@@ -98,7 +156,7 @@ Notes on round 3:
 
 A hold of 3, 5 or 7 days, which you said you are open to, helps the pullback long a little: it goes from losing at 1–2 days to roughly break-even at 3 days and a small gain at 5–7 days. That gain is too small and too fragile to trade.
 
-### What changed from round 1
+#### What changed from round 1
 - **Data:** I reused the cached prices and earnings dates. The only new download was today's market cap for the 2,862 stocks (of 2,924) that ever passed the scanner's filters.
 - **Large caps:** a stock counts on a given day only if its estimated market cap that day is at least $10 billion. The estimate is today's market cap scaled by the price change, so it assumes today's share count. On a typical day about 566 stocks qualified, and 1,137 different stocks qualified at some point.
 - **Mirrored shorts, the same criteria turned upside down:**
@@ -109,7 +167,7 @@ A hold of 3, 5 or 7 days, which you said you are open to, helps the pullback lon
 - **Holds:** 1, 2, 3, 5, 7 and 10 trading days, all reported in full.
 - **Unchanged from round 1:** earnings filter, no look-ahead, entry at the next open or the signal-day close, 2×ATR reference stop and +2% target as variants, 3-position portfolio. The tables below use entry at the close (the better of the two) and no stop. The other variants are in results2.json and do not change the conclusion.
 
-#### Average result per trade after costs, entry at the signal-day close, no stop (trades in brackets)
+##### Average result per trade after costs, entry at the signal-day close, no stop (trades in brackets)
 
 **No regime filter**
 
@@ -139,7 +197,7 @@ A hold of 3, 5 or 7 days, which you said you are open to, helps the pullback lon
 | Breakout / breakdown | Short | –0.67% (5,473) | –0.52% (5,100) | –0.54% (4,795) | –0.65% (4,497) | –0.71% (4,297) | –0.77% (4,002) |
 | Breakout / breakdown | Combined | –0.29% (19,275) | –0.27% (18,030) | –0.28% (17,178) | –0.34% (16,140) | –0.40% (15,460) | –0.35% (14,450) |
 
-#### Year by year (2-day hold, entry at close, no regime filter, average per trade after costs)
+##### Year by year (2-day hold, entry at close, no regime filter, average per trade after costs)
 
 | Rule | Side | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -154,7 +212,7 @@ A hold of 3, 5 or 7 days, which you said you are open to, helps the pullback lon
 | Breakout / breakdown | Combined | –0.29% | –0.21% | –0.38% | –0.43% | –0.27% | –0.25% | –0.18% | –0.06% | –0.51% |
 | SPY (whole year) | – | –5.2% | +31.2% | +18.3% | +28.7% | –18.2% | +26.2% | +24.9% | +17.7% | +7.5% |
 
-#### Portfolio vs SPY (3 positions max, a third each, entry at close, no stop)
+##### Portfolio vs SPY (3 positions max, a third each, entry at close, no stop)
 
 | Version | Yearly return | Worst fall |
 |---|---|---|
@@ -198,14 +256,14 @@ A hold of 3, 5 or 7 days, which you said you are open to, helps the pullback lon
 
 Regime-filtered shorts show smaller yearly losses only because they trade on far fewer days (SPY was below its 200-day average about a fifth of the time). Per trade they lost more. The one +0.2% figure (5-day breakdown short with the filter) comes from rare trades and is not a usable edge: per trade it averaged –0.65%, and the result depends on a few large wins in 2020.
 
-### Stops and targets (combined long + short, 2-day hold)
+#### Stops and targets (combined long + short, 2-day hold)
 - **2×ATR stop:** pullback –0.17% per trade becomes –0.18%; breakout stays at –0.29%. The stop barely matters at these hold lengths.
 - **+2% target:** raises the win rate (pullback 46% to 52%, breakout 42% to 54%) but expectancy stays negative (pullback –0.17%, breakout –0.17%).
 
-### Baseline: any large cap, long or short
+#### Baseline: any large cap, long or short
 Buying any large cap above its 50-day average for 2 days lost –0.15% per trade after costs, and for 5 days –0.09%. Shorting any large cap below its 50-day average lost –0.31% at 2 days and –0.48% at 5 days. Shorting is a headwind in a market that rose about 13% a year. Some pullback shorts lost less than shorting at random, but none made money, and the breakdown short did worse than random.
 
-### Limits of this test (stated plainly)
+#### Limits of this test (stated plainly)
 1. **Survivorship bias:** only companies listed today are included. This flatters longs and penalises shorts, since companies that later collapsed and were delisted are missing. A true point-in-time database (for example Norgate or CRSP, both paid) would be needed to measure shorts fairly. Even so, the long side, which this bias helps, still did not work.
 2. **Estimated market cap:** today's share count is applied to past prices, so firms that bought back or issued many shares are slightly misclassified. The cut-off of $10 billion is my choice; S&P 500 membership history was not available free.
 3. **Dividends:** prices are not adjusted for dividends. Shorts are credited the ex-dividend price drop without paying the dividend, which slightly flatters shorts (about 0.01% per trade on average). Shorts still lost.
@@ -213,17 +271,18 @@ Buying any large cap above its 50-day average for 2 days lost –0.15% per trade
 5. **Borrow fee** is an assumption (1% a year). Hard-to-borrow stocks would cost more. The mandate requires checking borrow with the broker before any real short.
 6. **Free Yahoo data;** 62 stocks lacked a market cap and were left out.
 
-### Round 1 (all stocks of $15 or more, longs only)
+#### Round 1 (all stocks of $15 or more, longs only)
 The first run, on the full scanner universe, reached the same verdict: breakout lost money in every year and hold length, and pullback lost money at 1–2 day holds. Its tables are kept in results.json.
 
-### Suggested next step
+#### Suggested next step
 These two families of rules do not give an edge after costs on daily data, in either direction, in small or large stocks. Rather than tuning them further, which risks fitting the past, I suggest:
 1. Keep the orchestrator in report-only mode, with "no trade" as the default.
 2. If you want another test, pick a different kind of signal, for example post-earnings drift or relative strength against the sector, and decide the rules before seeing results.
 
-### Files (Drive "02 Orchestrator" › "Backtest code and data")
+#### Files (Drive "02 Orchestrator" › "Backtest code and data")
 - bt_data.py: downloads prices, splits, earnings dates and market caps (Yahoo, free).
 - bt_run.py: round 1 (longs, all stocks). bt_run2.py: round 2 (longs and shorts, large caps, regime filter).
+- bt_hourly_atr.py: round 4 (ATR sizing, +2 ATR target, no stop vs 1 ATR stop). results4.json plus one trade list per version (trades_*.csv).
 - bt_hourly_data.py and bt_hourly.py: round 3 (1-hour EMA trend + 20-candle breakout). results3.json: all 432 round 3 variants with quarter splits.
 - results2.json: all 1,152 round 2 variants with year splits and portfolio results. results.json: round 1.
 - Code is also in PR 1 on GitHub (raybotmail/us-market-scanner, folder backtest/).
