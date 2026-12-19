@@ -1,3 +1,4 @@
 data/
 .env
 *.json
+out_rsi4h/
