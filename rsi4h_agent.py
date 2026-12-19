@@ -315,6 +315,10 @@ def alert_email(result, md):
 
 def send_alert(result, md, local):
     msg = alert_email(result, md)
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    if gh_out and not local:   # tells the workflow whether to start the Claude check in the project
+        with open(gh_out, "a") as f:
+            f.write(f"actionable={'true' if msg else 'false'}\nrun_time={result['run_time']}\n")
     if msg is None:
         log("no proposal, alert or problem: no e-mail")
         return
