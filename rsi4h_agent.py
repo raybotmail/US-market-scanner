@@ -14,8 +14,8 @@ Rules (Mainak, 19/12/2026)
   Trigger  Buy: in an uptrend RSI(14) closes < 30, later closes > 50 while the uptrend holds; a trend flip
            first cancels the setup. Short: mirror (RSI > 70, then < 50, in a downtrend).
            Enter at the open of the next 4-hour candle.
-  Size     Strategy: shares = 2% of account / (2 x ATR14 on 4-hour candles at the signal), rounded down.
-           Mandate cap: 1% of buying power / price, rounded down. Mainak sets the final size.
+  Size     1% of buying power / price, rounded down (Mainak 19/12/2026: the only sizing rule). Mainak sets
+           the final size.
            One position per stock; total positions <= 2x account.
   Exits    Stop 2 ATR from entry: CALCULATED AND REPORTED ONLY, never placed.
            Take-profit: sell half at +2 ATR (this order IS placed on execution, after approval).
@@ -58,7 +58,6 @@ RULES = {
     "atr_period": 14,
     "warmup_candles": 100,            # EMA100 needs ~100 candles before it means anything
     "earnings_skip_trading_days": 5,
-    "risk_pct": 0.02,                 # strategy: 2% of account at risk
     "stop_atr": 2.0,                  # reported only, never placed
     "tp1_atr": 2.0,                   # sell half here: placed on execution after approval
     "trail_atr": 2.0,                 # report-only
@@ -67,7 +66,6 @@ RULES = {
     "adverse_alert_pct": 5.0,         # mandate rule 6
     "max_price_diff_pct": 0.5,        # yfinance vs Finnhub, and price drift before execution
     "history_period": "1y",           # 1-hour candles; ~500 four-hour candles
-    "headline_size": "mandate",       # Mainak 19/12/2026: headline the 1%-of-buying-power cap, show 2%-risk size beside it
 }
 EXAMPLE_ACCOUNT = 100_000.0           # used only when no account figure is supplied; always labelled
 SUBFOLDER = "rsi4h_agent"
@@ -217,12 +215,10 @@ def build_proposal(t, sig, df, info, acc, bp, acc_src, gross_open, earn, earn_kn
     atr, ref = float(last["atr"]), float(last["Close"])
     side = "BUY" if sig == 1 else "SHORT"
     s = 1 if sig == 1 else -1
-    strat_sh = math.floor(r["risk_pct"] * acc / (r["stop_atr"] * atr)) if atr > 0 else 0
     cap_sh = math.floor(r["mandate_cap_pct_bp"] * bp / ref)
     room = r["max_gross_x_account"] * acc - gross_open
     room_sh = max(0, math.floor(room / ref))
-    head = cap_sh if r["headline_size"] == "mandate" else strat_sh
-    head = min(head, room_sh)
+    head = min(cap_sh, room_sh)
     blocks = []
     if not earn_known:
         blocks.append("earnings calendar unavailable")
@@ -242,8 +238,7 @@ def build_proposal(t, sig, df, info, acc, bp, acc_src, gross_open, earn, earn_kn
         "signal_candle_close_time": str(last["end"]), "reference_price": round(ref, 2),
         "limit_price": round(ref, 2), "atr14_4h": round(atr, 4),
         "rsi14": round(float(last["rsi"]), 1), "ema20": round(float(last["ema_fast"]), 2), "ema100": round(float(last["ema_slow"]), 2),
-        "shares_strategy_2pct_risk": strat_sh, "shares_mandate_1pct_bp": cap_sh, "shares_room_under_2x": room_sh,
-        "headline_shares": head, "headline_basis": r["headline_size"],
+        "shares_1pct_bp": cap_sh, "shares_room_under_2x": room_sh, "suggested_shares": head,
         "stop_reference_not_placed": round(ref - s * r["stop_atr"] * atr, 2),
         "take_profit_half": round(ref + s * r["tp1_atr"] * atr, 2),
         "take_profit_shares": head // 2,
@@ -302,8 +297,8 @@ def write(result, local):
         lines.append("No trade: no signal on the latest completed 4-hour candle.")
     for p in result["proposals"]:
         lines += [f"- `{p['proposal_line']}`", f"  {p['status']}. Stop (reported, not placed) {p['stop_reference_not_placed']}; "
-                  f"take-profit half ({p['take_profit_shares']} sh) at {p['take_profit_half']}; strategy size {p['shares_strategy_2pct_risk']}, "
-                  f"mandate cap {p['shares_mandate_1pct_bp']}; ATR {p['atr14_4h']}; earnings {p['earnings_date'] or 'none in window'}"]
+                  f"take-profit half ({p['take_profit_shares']} sh) at {p['take_profit_half']}; "
+                  f"ATR {p['atr14_4h']}; earnings {p['earnings_date'] or 'none in window'}"]
     if result.get("skipped_earnings"):
         lines += ["", "Skipped for earnings: " + ", ".join(result["skipped_earnings"])]
     lines += ["", "## Open positions (report only)"]
@@ -398,7 +393,7 @@ def main():
                 p["blocked"].append(f"live price {q[0]} moved >0.5% from candle close: re-propose at execution")
                 p["status"] = "NOT READY: " + "; ".join(p["blocked"])
             result["proposals"].append(p)
-            gross_open += p["headline_shares"] * p["reference_price"]
+            gross_open += p["suggested_shares"] * p["reference_price"]
             time.sleep(1.1)
     write(result, args.local)
     log(f"{len(result['proposals'])} proposals, {len(result['armed'])} armed setups, {len(result['positions'])} positions")
