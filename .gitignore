@@ -2,3 +2,4 @@ data/
 .env
 *.json
 out_rsi4h/
+__pycache__/
