@@ -6,9 +6,9 @@ name: rsi4h-agent
 
 on:
   schedule:
-    - cron: "32 13 * * 1-5"       # after the 09:30-13:30 candle
+    - cron: "31 13 * * 1-5"       # 1 min after the 09:30-13:30 candle closes
       timezone: "America/New_York"
-    - cron: "5 16 * * 1-5"        # after the 13:30-16:00 candle (entry would be next day's 09:30 open)
+    - cron: "3 16 * * 1-5"        # 3 min after the 13:30-16:00 candle (closing prints settle; entry would be next day's 09:30 open)
       timezone: "America/New_York"
   workflow_dispatch:
 
@@ -44,9 +44,30 @@ jobs:
           key: mcap-${{ github.run_id }}
           restore-keys: mcap-
       - name: Run 4h RSI agent
+        id: agent
         timeout-minutes: 25
         env:
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
           DRIVE_TOKEN: ${{ secrets.DRIVE_TOKEN }}
         run: python rsi4h_agent.py
+      # Start the Claude check in the project straight away, only when there is something to act on.
+      # Runs even if the e-mail step failed. Skipped quietly until both secrets are set.
+      - name: Start Claude check in the project
+        if: always() && steps.agent.outputs.actionable == 'true'
+        env:
+          ROUTINE_FIRE_URL: ${{ secrets.ROUTINE_FIRE_URL }}
+          ROUTINE_FIRE_TOKEN: ${{ secrets.ROUTINE_FIRE_TOKEN }}
+          RUN_TIME: ${{ steps.agent.outputs.run_time }}
+        run: |
+          if [ -z "$ROUTINE_FIRE_URL" ] || [ -z "$ROUTINE_FIRE_TOKEN" ]; then
+            echo "Claude check not configured (secrets missing); e-mail only"; exit 0
+          fi
+          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$ROUTINE_FIRE_URL" \
+            -H "Authorization: Bearer $ROUTINE_FIRE_TOKEN" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+            -H "Content-Type: application/json" \
+            -d "{\"text\": \"4h RSI agent run $RUN_TIME ET finished with something to report\"}")
+          echo "Claude check request: HTTP $code"
+          [ "$code" = "200" ] || exit 1
