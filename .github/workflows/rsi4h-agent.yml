@@ -58,16 +58,16 @@ jobs:
         env:
           ROUTINE_FIRE_URL: ${{ secrets.ROUTINE_FIRE_URL }}
           ROUTINE_FIRE_TOKEN: ${{ secrets.ROUTINE_FIRE_TOKEN }}
-          RUN_TIME: ${{ steps.agent.outputs.run_time }}
         run: |
           if [ -z "$ROUTINE_FIRE_URL" ] || [ -z "$ROUTINE_FIRE_TOKEN" ]; then
             echo "Claude check not configured (secrets missing); e-mail only"; exit 0
           fi
-          code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$ROUTINE_FIRE_URL" \
-            -H "Authorization: Bearer $ROUTINE_FIRE_TOKEN" \
+          # The task runs only its saved prompt: the API refuses any added text, so send no body.
+          code=$(curl -s -o reply.json -w "%{http_code}" -X POST "$(echo "$ROUTINE_FIRE_URL" | tr -d '[:space:]')" \
+            -H "Authorization: Bearer $(echo "$ROUTINE_FIRE_TOKEN" | tr -d '[:space:]')" \
             -H "anthropic-version: 2023-06-01" \
-            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
-            -H "Content-Type: application/json" \
-            -d "{\"text\": \"4h RSI agent run $RUN_TIME ET finished with something to report\"}")
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01")
           echo "Claude check request: HTTP $code"
+          [ "$code" = "200" ] || jq -r '.error.type + ": " + .error.message' reply.json 2>/dev/null || true
+          rm -f reply.json
           [ "$code" = "200" ] || exit 1
