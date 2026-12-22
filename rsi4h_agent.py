@@ -26,6 +26,7 @@ Rules (Mainak, 19/12/2026)
 Run:  python rsi4h_agent.py            (normal: reads caches, writes to Drive)
       python rsi4h_agent.py --local    (test: writes to ./out_rsi4h instead of Drive; optional
                                         --tickers AAPL,MSFT to skip the caches)
+      python rsi4h_agent.py --backup   (GitHub's own timer: does nothing if the run already finished)
 Inputs: data/daily_cache.json and data/marketcap.json produced by scanner.py (prep / marketcap),
         rsi4h_positions.json in Drive "Scanner results" (open positions, kept by Claude after fills).
 Secrets: FINNHUB_API_KEY (earnings calendar + price check), DRIVE_WEBAPP_URL, DRIVE_TOKEN.
@@ -46,6 +47,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from rsi4h_email import KEEP_KEYS, build_email, slot_name
 from scanner import (DATA, FINNHUB_HEADERS, FINNHUB_KEY, NY, download_batches, drive_call, finnhub_quote,
                      log, retry)
 
@@ -70,6 +72,7 @@ RULES = {
 EXAMPLE_ACCOUNT = 100_000.0           # used only when no account figure is supplied; always labelled
 SUBFOLDER = "rsi4h_agent"
 POSITIONS_FILE = "rsi4h_positions.json"
+SENT_FILE = "rsi4h_sent.json"         # what was already e-mailed, so late or repeated runs stay quiet
 
 
 # ---------------------------------------------------------------- indicators (same maths as backtest round 7)
@@ -288,47 +291,51 @@ def monitor(pos, hourly, now):
 
 
 # ---------------------------------------------------------------- alert e-mail
-def alert_email(result, md):
-    """Subject and body of the alert e-mail, or None when nothing needs Mainak's attention.
-
-    Sent for: any proposal (ready or NOT READY), any open-position alert, or a run that did not complete
-    normally. Quiet runs send nothing. The Drive bridge sends it to the bridge owner's own Gmail only."""
-    props = result["proposals"]
-    alerts = [m for m in result["positions"] if m.get("alerts")]
-    bad = result["status"] != "ok"
-    if not (props or alerts or bad):
+def read_state(local):
+    """What was already e-mailed, and which scheduled runs finished. None if Drive could not be read."""
+    if local:
+        p = Path("out_rsi4h") / SENT_FILE
+        return json.loads(p.read_text()) if p.exists() else {}
+    reply = retry(lambda: drive_call({"action": "read", "name": SENT_FILE}))
+    if reply is None:
         return None
-    parts = []
-    if props:
-        ready = sum(p["status"] == "PROPOSAL" for p in props)
-        parts.append(f"{len(props)} proposal{'s' if len(props) > 1 else ''} ({ready} ready)")
-    if alerts:
-        parts.append(f"{len(alerts)} position alert{'s' if len(alerts) > 1 else ''}")
-    if bad:
-        parts.append(f"run status: {result['status'][:60]}")
-    first = props[0]["proposal_line"] if props else (f"{alerts[0]['ticker']}: {alerts[0]['alerts'][0]}" if alerts else "")
-    subject = f"RSI 4h agent {result['run_time'][11:]} ET: {', '.join(parts)}" + (f" | {first}" if first else "")
-    body = ("Nothing has been or will be traded. To act, open the Hedge Fund project in Claude and reply "
-            "\"yes\" to the specific trade; Claude re-checks price, buying power and borrow first.\n\n" + md)
-    return subject[:240], body
+    try:
+        return json.loads(reply.get("content") or "{}")
+    except ValueError:
+        log("sent-list file is unreadable; starting a new one")
+        return {}
 
 
-def send_alert(result, md, local):
-    msg = alert_email(result, md)
+def save_state(state, local):
+    text = json.dumps(state, indent=2)
+    if local:
+        (Path("out_rsi4h") / SENT_FILE).write_text(text)
+    elif retry(lambda: drive_call({"action": "save", "files": [{"name": SENT_FILE, "content": text}]})) is None:
+        log("could not save the sent list: a repeated run may e-mail the same item again")
+
+
+def send_alert(result, local):
+    """E-mail what is new. Quiet runs and repeats send nothing. The bridge mails its owner's own Gmail only."""
+    state = read_state(local) or {}   # if unreadable, a duplicate e-mail is better than a missed one
+    msg, keys = build_email(result, state.get("sent", []))
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out and not local:   # tells the workflow whether to start the Claude check in the project
         with open(gh_out, "a") as f:
             f.write(f"actionable={'true' if msg else 'false'}\nrun_time={result['run_time']}\n")
     if msg is None:
-        log("no proposal, alert or problem: no e-mail")
-        return
-    if local:
-        print("---- alert e-mail (local dry run, not sent) ----\n" + msg[0] + "\n\n" + msg[1])
-        return
-    if retry(lambda: drive_call({"action": "notify", "subject": msg[0], "body": msg[1]})) is None:
+        log("nothing new to report: no e-mail")
+    elif local:
+        (Path("out_rsi4h") / "email.html").write_text(msg["html"])
+        print("---- alert e-mail (local dry run, not sent) ----\n" + msg["subject"] + "\n\n" + msg["body"])
+    elif retry(lambda: drive_call({"action": "notify", **msg})) is None:
         # failing the job makes GitHub send its own "run failed" e-mail, so the alert is never silently lost
         raise SystemExit("results saved to Drive but the alert e-mail could not be sent")
-    log("alert e-mail sent")
+    else:
+        log("alert e-mail sent")
+    state["sent"] = (state.get("sent", []) + keys)[-KEEP_KEYS:]
+    if result["status"] == "ok":
+        state["done"] = (state.get("done", []) + [result["slot"]])[-20:]
+    save_state(state, local)
 
 
 # ---------------------------------------------------------------- output
@@ -360,7 +367,7 @@ def write(result, local):
         (out / "latest.json").write_text(text)
         (out / "latest.md").write_text(md)
         log(f"written to {out.resolve()}")
-        send_alert(result, md, local)
+        send_alert(result, local)
         return
     files = [{"name": "rsi4h_latest.json", "content": text, "subfolder": SUBFOLDER},
              {"name": "rsi4h_latest.md", "content": md, "subfolder": SUBFOLDER},
@@ -368,16 +375,20 @@ def write(result, local):
     if retry(lambda: drive_call({"action": "save", "files": files})) is None:
         raise SystemExit("could not save results to Google Drive")
     log(f"saved to Drive, status {result['status']}")
-    send_alert(result, md, local)
+    send_alert(result, local)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--local", action="store_true")
     ap.add_argument("--tickers", default="")
+    ap.add_argument("--backup", action="store_true", help="stop at once if this scheduled run already finished")
     args = ap.parse_args()
     now = datetime.now(NY)
-    result = {"run_time": now.strftime("%Y-%m-%d %H:%M"), "status": "ok", "rules": RULES, "proposals": [],
+    if args.backup and slot_name(now) in (read_state(args.local) or {}).get("done", []):
+        log("this scheduled run already finished: backup not needed")
+        return
+    result = {"run_time": now.strftime("%Y-%m-%d %H:%M"), "slot": slot_name(now), "status": "ok", "rules": RULES, "proposals": [],
               "positions": [], "armed": [], "skipped_earnings": []}
     try:
         uni, src = load_universe(args, now)

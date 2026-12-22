@@ -4,11 +4,15 @@ name: rsi4h-agent
 # Runs just after each 4-hour candle closes (13:30 and 16:00 New York). Results go privately to
 # Google Drive "Scanner results/rsi4h_agent"; nothing is written to this public repository or its log.
 
+# Starting: the Drive bridge (Google Apps Script) starts this workflow at 13:31 and 16:03 New York.
+# GitHub's own timer can be hours late, so it is only a backup: it runs later and stops at once if the
+# run already finished.
+
 on:
   schedule:
-    - cron: "31 13 * * 1-5"       # 1 min after the 09:30-13:30 candle closes
+    - cron: "50 13 * * 1-5"       # backup for the 13:31 run
       timezone: "America/New_York"
-    - cron: "3 16 * * 1-5"        # 3 min after the 13:30-16:00 candle (closing prints settle; entry would be next day's 09:30 open)
+    - cron: "25 16 * * 1-5"       # backup for the 16:03 run
       timezone: "America/New_York"
   workflow_dispatch:
 
@@ -22,7 +26,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,6 +47,28 @@ jobs:
           path: data/marketcap.json
           key: mcap-${{ github.run_id }}
           restore-keys: mcap-
+      # Normally the 08:00 prep has built today's list. If it has not, build it here instead of failing.
+      - name: Check today's stock list
+        id: list
+        run: |
+          today=$(TZ=America/New_York date +%F)
+          have=$(jq -r '.date // empty' data/daily_cache.json 2>/dev/null || true)
+          [ "$have" = "$today" ] && echo "fresh=true" >> "$GITHUB_OUTPUT" || echo "fresh=false" >> "$GITHUB_OUTPUT"
+      - name: Build today's stock list
+        id: prep
+        if: steps.list.outputs.fresh == 'false'
+        continue-on-error: true   # the agent then reports the missing list by e-mail
+        timeout-minutes: 15
+        env:
+          DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
+          DRIVE_TOKEN: ${{ secrets.DRIVE_TOKEN }}
+        run: mkdir -p data && python scanner.py prep
+      - name: Save today's stock list
+        if: steps.prep.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: data/daily_cache.json
+          key: daily-${{ github.run_id }}
       - name: Run 4h RSI agent
         id: agent
         timeout-minutes: 25
@@ -50,7 +76,7 @@ jobs:
           FINNHUB_API_KEY: ${{ secrets.FINNHUB_API_KEY }}
           DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
           DRIVE_TOKEN: ${{ secrets.DRIVE_TOKEN }}
-        run: python rsi4h_agent.py
+        run: python rsi4h_agent.py ${{ github.event_name == 'schedule' && '--backup' || '' }}
       # Start the Claude check in the project straight away, only when there is something to act on.
       # Runs even if the e-mail step failed. Skipped quietly until both secrets are set.
       - name: Start Claude check in the project
