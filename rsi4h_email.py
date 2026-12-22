@@ -135,7 +135,7 @@ def entry_note(p):
     return "Entry under your rules: straight away, while the market is open."
 
 
-NEXT_STEP = "To take it, open the project. Claude reads your buying power again and gives you the final size to approve."
+NEXT_STEP = "To take it, open the project. Claude reads your live buying power and gives you the final size to approve."
 
 
 def sector_line(p):
