@@ -108,7 +108,7 @@ def facts(p):
     if p.get("check_price") is not None:
         source += f". Second source: {money(p['check_price'])} at {str(p['check_time'])[:5]} New York"
     if n is None:
-        size = ("Not set", "Your live buying power could not be read for this run")
+        size = ("Not set", "At most 1% of your buying power. Ask Claude in the project for the exact number of shares")
     else:
         size = (f"{n} share{'' if n == 1 else 's'}, ${n * ref:,.0f}",
                 f"Limit {money(p['size_cap_usd'])}: 1% of your buying power of {money(p['buying_power_usd'])}. "

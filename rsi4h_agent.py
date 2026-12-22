@@ -30,9 +30,9 @@ Run:  python rsi4h_agent.py            (normal: reads caches, writes to Drive)
 Inputs: data/daily_cache.json and data/marketcap.json produced by scanner.py (prep / marketcap),
         rsi4h_positions.json in Drive "Scanner results" (open positions, kept by Claude after fills).
 Secrets: FINNHUB_API_KEY (earnings calendar + price check), DRIVE_WEBAPP_URL, DRIVE_TOKEN.
-Buying power: a scheduled Claude check reads it from Interactive Brokers shortly before each run and saves it to
-          the private Drive folder (buying_power_<date>_<am|pm>.json). If that file is missing, old or invalid, no
-          size is given. Balances are never printed: this repository's logs are public. Before any order Claude
+Buying power: not read automatically (Mainak, 22/12/2026), so the e-mail gives no size; Claude works it out from
+          the live figure when Mainak asks about a trade. Optional: if a recent buying_power_<date>_<am|pm>.json is
+          in the private Drive folder it is used; a missing, old or invalid file means no size. Balances are never printed: this repository's logs are public. Before any order Claude
           reads buying power again. Tests can set ACCOUNT_VALUE and BUYING_POWER (USD) instead.
 """
 
@@ -282,7 +282,7 @@ def build_proposal(t, sig, df, info, broker, gross_open, earn, earn_known):
     if side == "SHORT":
         blocks.append("borrow availability and fee not confirmed (broker not connected)")
     if head is None:
-        blocks.append("live buying power was not available for this run, so no size is given")
+        blocks.append("the size still has to be worked out from your live buying power")
     elif room_sh < min(cap_sh, 2):
         blocks.append("total positions are at or near the limit of 2x the account")
     elif head == 0:
@@ -470,7 +470,7 @@ def main():
         write(result, args.local)
         return
     broker = account_figures(result["slot"], now, args.local)
-    result["account_basis"] = f"{broker['source']}, read {broker['as_of'][:16]} New York" if broker else "no live buying power for this run"
+    result["account_basis"] = f"{broker['source']}, read {broker['as_of'][:16]} New York" if broker else "size not set: worked out in the project from live buying power"
     result["positions"] = [monitor(p, hourly, now) for p in positions]
     gross_open = sum(float(p.get("shares", 0)) * float(m.get("price") or p["entry"]) for p, m in zip(positions, result["positions"]))
     if broker:
