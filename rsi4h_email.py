@@ -87,8 +87,6 @@ def parse(s):
 
 
 PLAIN_REASONS = {
-    "size is an example: fetch buying power from broker first":
-        "The size is only an example: your live buying power has to be checked first",
     "borrow availability and fee not confirmed (broker not connected)":
         "Short: whether the shares can be borrowed, and the fee, has to be checked first",
 }
@@ -105,23 +103,25 @@ def pct_from(level, ref):
 def facts(p):
     """The key figures of one proposal: (label, value, note)."""
     ref, n = p["reference_price"], p["suggested_shares"]
-    example = p["account_basis"].startswith("EXAMPLE")
-    share = re.search(r"\(([\d.]+%) BP\)", p["proposal_line"])
-    bp = f"{share.group(1)} of buying power" if share else ""
     exit_verb = "Sell" if p["side"] == "BUY" else "Buy back"
     source = "Candle close at " + both_times(parse(p["signal_candle_close_time"]), True)
     if p.get("check_price") is not None:
         source += f". Second source: {money(p['check_price'])} at {str(p['check_time'])[:5]} New York"
-    out = [("Reference price", money(ref), source)]
-    out += [
-        ("Size", f"{n} share{'' if n == 1 else 's'}, ${n * ref:,.0f}",
-         f"{bp}. EXAMPLE based on a $100,000 account, not yours" if example else bp),
+    if n is None:
+        size = ("Not set", "Your live buying power could not be read for this run")
+    else:
+        size = (f"{n} share{'' if n == 1 else 's'}, ${n * ref:,.0f}",
+                f"Limit {money(p['size_cap_usd'])}: 1% of your buying power of {money(p['buying_power_usd'])}. "
+                f"{p['buying_power_source']}, {both_times(parse(p['buying_power_time']))}")
+    part = f"{exit_verb} {n // 2} of {n} here (half, rounded down)" if n and n > 1 else f"{exit_verb} half here"
+    loss = f"about ${p['loss_at_reference_stop_usd']:,.0f} loss at this size" if n else f"about {money(p['loss_per_share_at_stop_usd'])} loss per share"
+    out = [
+        ("Reference price", money(ref), source),
+        ("Size", *size),
         ("Take-profit", money(p["take_profit_half"]),
-         f"{pct_from(p['take_profit_half'], ref)}. {exit_verb} {p['take_profit_shares']} of {n} here (half, rounded down). "
-         "Placed with the entry once you approve"),
+         f"{pct_from(p['take_profit_half'], ref)}. {part}. Placed with the entry once you approve"),
         ("Stop level", money(p["stop_reference_not_placed"]),
-         f"{pct_from(p['stop_reference_not_placed'], ref)}, about ${p['loss_at_reference_stop_usd']:,.0f} loss at this size. "
-         "For information only: no stop order is placed"),
+         f"{pct_from(p['stop_reference_not_placed'], ref)}, {loss}. For information only: no stop order is placed"),
         ("Earnings", p["earnings_date"] or "None due", "Checked for the signal day and the next 5 trading days"),
     ]
     if "earnings calendar unavailable" in p["blocked"]:
@@ -135,10 +135,20 @@ def entry_note(p):
     return "Entry under your rules: straight away, while the market is open."
 
 
-def next_step(p):
-    if is_ready(p):
-        return 'To take it, open the project and reply "yes" to this trade.'
-    return "To take it, open the project and ask Claude to check it. You get the final figures to approve first."
+NEXT_STEP = "To take it, open the project. Claude reads your buying power again and gives you the final size to approve."
+
+
+def sector_line(p):
+    if not p.get("sector"):
+        return "Sector: not available"
+    return f"Sector: {p['sector']}" + (f" ({p['industry']})" if p.get("industry") else "")
+
+
+def qualified_title(result):
+    n = len(result.get("signals", []))
+    if n == 1:
+        return f"Only {result['signals'][0]['ticker']} met your entry rules at this candle"
+    return f"{n} stocks met your entry rules at this candle, strongest trend first"
 
 
 def late_note(result, props):
@@ -161,16 +171,18 @@ def text_body(result, props, alerts, problem, repeats, ran):
     if problem:
         out += ["PROBLEM: the run did not finish normally.", problem, ""]
     for p in props:
-        out += [p["proposal_line"], "READY for your decision" if is_ready(p) else "NOT READY: " + "; ".join(reasons(p))]
+        out += [p["proposal_line"], sector_line(p), "READY for your decision" if is_ready(p) else "NOT READY: " + "; ".join(reasons(p))]
         out += [f"  {a}: {b} ({c})" for a, b, c in facts(p)]
-        out += [entry_note(p), next_step(p), ""]
+        out += [entry_note(p), NEXT_STEP, ""]
     for m in alerts:
         out += [f"POSITION ALERT: {m['side']} {m['ticker']}, entry {money(m['entry'])}, now {money(m.get('price'))} "
                 f"({m.get('pnl_pct')}%)"] + [f"  {a}" for a in m["alerts"]] + [""]
+    if props:
+        out += [qualified_title(result) + ":"] + [
+            f"  {x['side']} {x['ticker']}, {x['sector'] or 'sector not available'}" + (f". Left out: {x['left_out']}" if x["left_out"] else "")
+            for x in result.get("signals", [])] + [""]
     out.append(positions_line(result, alerts))
     out.append(watch_line(result))
-    if result.get("skipped_earnings"):
-        out.append("Signals skipped because earnings are close: " + ", ".join(result["skipped_earnings"]))
     if repeats:
         out.append(f"{repeats} item(s) already e-mailed earlier are left out.")
     return "\n".join(out)
@@ -179,7 +191,7 @@ def text_body(result, props, alerts, problem, repeats, ran):
 def positions_line(result, alerts):
     n = len(result["positions"])
     if not n:
-        return "Open positions: none in this agent's own list. It does not read your broker account."
+        return "Open positions: none in this agent's own list. It does not list positions held at your broker."
     return f"Open positions tracked by this agent: {n}, {len(alerts)} with a new alert."
 
 
@@ -208,6 +220,7 @@ def proposal_html(p):
             f'<td style="{FONT};font-size:26px;font-weight:bold;color:{INK}"><span style="background:{side_col};color:#ffffff;'
             f'font-size:15px;padding:5px 10px;border-radius:4px;vertical-align:middle">{e(p["side"])}</span>&nbsp; {e(p["ticker"])}</td>'
             f'<td align="right" style="{FONT};font-size:26px;font-weight:bold;color:{INK}">{e(money(p["reference_price"]))}</td></tr></table>')
+    head += f'<div style="color:{GREY};font-size:14px;margin-top:6px">{e(sector_line(p))}</div>'
     status = (f'<div style="background:{s_bg};color:{s_col};border-radius:6px;padding:10px 12px;margin:14px 0;font-size:14px">'
               f'<b>{"READY for your decision" if ready else "NOT READY"}</b>{why}</div>')
     rows = "".join(row(
@@ -217,7 +230,20 @@ def proposal_html(p):
     line = (f'<div style="background:{PAGE};border-radius:6px;padding:10px 12px;margin:14px 0 12px;font-family:Consolas,Menlo,monospace;'
             f'font-size:13px;color:{INK}">{e(p["proposal_line"])}</div>')
     return box(head + status + f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{rows}</table>' + line
-               + f'<div style="font-size:14px">{e(entry_note(p))}<br>{e(next_step(p))}</div>')
+               + f'<div style="font-size:14px">{e(entry_note(p))}<br>{e(NEXT_STEP)}</div>')
+
+
+def qualified_html(result):
+    rows = ""
+    for x in result.get("signals", []):
+        col = GREEN if x["side"] == "BUY" else RED
+        note = f"Left out: {x['left_out']}" if x["left_out"] else "Details below"
+        cell = f"{FONT};padding:8px 8px 8px 0;border-top:1px solid {LINE};font-size:14px"
+        rows += row(f'<td valign="top" style="{cell};color:{INK}"><b>{e(x["ticker"])}</b></td>'
+                    f'<td valign="top" style="{cell};color:{col}"><b>{e(x["side"])}</b></td>'
+                    f'<td valign="top" style="{cell};color:{GREY}">{e(x["sector"] or "Sector not available")}<br>{e(note)}</td>')
+    return box(f'<div style="font-weight:bold;margin-bottom:10px">{e(qualified_title(result))}</div>'
+               f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{rows}</table>')
 
 
 def position_html(m):
@@ -236,13 +262,17 @@ def html_body(result, props, alerts, problem, repeats, ran):
         parts.append(box(f'<b style="color:{RED}">{e(late)}</b>', RED_BG, "#f3c9c6"))
     if problem:
         parts.append(box(f'<b style="color:{RED}">The run did not finish normally</b><br>{e(problem)}', RED_BG, "#f3c9c6"))
-    parts += [position_html(m) for m in alerts] + [proposal_html(p) for p in props]
+    parts += [position_html(m) for m in alerts]
+    several = props and len(result.get("signals", [])) > 1
+    if several:
+        parts.append(qualified_html(result))
+    parts += [proposal_html(p) for p in props]
     button = (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 20px"><tr><td style="background:{INK};border-radius:6px">'
               f'<a href="{{{{PROJECT_LINK}}}}" style="display:inline-block;padding:12px 20px;{FONT};font-size:15px;font-weight:bold;color:#ffffff;'
               f'text-decoration:none">Open the project</a></td></tr></table>')
     foot = [positions_line(result, alerts), watch_line(result)]
-    if result.get("skipped_earnings"):
-        foot.append("Signals skipped because earnings are close: " + ", ".join(result["skipped_earnings"]))
+    if props and not several:
+        foot.insert(0, qualified_title(result) + ".")
     if repeats:
         foot.append(f"{repeats} item(s) already e-mailed earlier are left out.")
     small = "".join(f'<div style="margin:0 0 8px">{e(x)}</div>' for x in foot)
