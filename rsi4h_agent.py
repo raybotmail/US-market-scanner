@@ -30,8 +30,10 @@ Run:  python rsi4h_agent.py            (normal: reads caches, writes to Drive)
 Inputs: data/daily_cache.json and data/marketcap.json produced by scanner.py (prep / marketcap),
         rsi4h_positions.json in Drive "Scanner results" (open positions, kept by Claude after fills).
 Secrets: FINNHUB_API_KEY (earnings calendar + price check), DRIVE_WEBAPP_URL, DRIVE_TOKEN.
-Optional: ACCOUNT_VALUE, BUYING_POWER (USD). Until the broker is connected these are NOT fetched live, so
-          sizes are labelled "example" and must be recomputed from the broker before any proposal goes live.
+Buying power: not read automatically (Mainak, 22/12/2026), so the e-mail gives no size; Claude works it out from
+          the live figure when Mainak asks about a trade. Optional: if a recent buying_power_<date>_<am|pm>.json is
+          in the private Drive folder it is used; a missing, old or invalid file means no size. Balances are never printed: this repository's logs are public. Before any order Claude
+          reads buying power again. Tests can set ACCOUNT_VALUE and BUYING_POWER (USD) instead.
 """
 
 import argparse
@@ -46,6 +48,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import requests
+import yfinance as yf
 
 from rsi4h_email import KEEP_KEYS, build_email, slot_name
 from scanner import (DATA, FINNHUB_HEADERS, FINNHUB_KEY, NY, download_batches, drive_call, finnhub_quote,
@@ -69,7 +72,7 @@ RULES = {
     "adverse_alert_pct": 5.0,         # mandate rule 6
     "history_period": "1y",           # 1-hour candles; ~500 four-hour candles
 }
-EXAMPLE_ACCOUNT = 100_000.0           # used only when no account figure is supplied; always labelled
+BROKER_MAX_AGE_MIN = 90               # an older buying-power figure is not used
 SUBFOLDER = "rsi4h_agent"
 POSITIONS_FILE = "rsi4h_positions.json"
 SENT_FILE = "rsi4h_sent.json"         # what was already e-mailed, so late or repeated runs stay quiet
@@ -193,11 +196,56 @@ def earnings_calendar(start, end):
     return out
 
 
-def account_figures():
+def parse_broker_file(text, now):
+    """Check the saved broker figures and convert them to USD. Raises ValueError if anything looks wrong."""
+    d = json.loads(text)
+    as_of = datetime.fromisoformat(d["as_of"].replace("Z", "+00:00"))
+    if as_of.tzinfo is None:
+        raise ValueError("time has no time zone")
+    age = (now - as_of).total_seconds() / 60
+    if not -2 <= age <= BROKER_MAX_AGE_MIN:
+        raise ValueError(f"figure is {age:.0f} minutes old")
+    per_usd = 1.0 if d["currency"] == "USD" else float(d["account_currency_per_usd"])   # GBP per 1 USD, broker's rate
+    nums = [float(d[k]) for k in ("buying_power", "net_liquidation", "gross_position_value")]
+    if not all(math.isfinite(x) for x in nums + [per_usd]) or per_usd <= 0 or nums[0] < 0 or nums[1] <= 0 or nums[2] < 0:
+        raise ValueError("a figure is missing or out of range")
+    if d["currency"] == "GBP" and not 0.5 < per_usd < 1.1:
+        raise ValueError("exchange rate is out of range")
+    return {"bp": nums[0] / per_usd, "account": nums[1] / per_usd, "gross": nums[2] / per_usd,
+            "as_of": as_of.astimezone(NY).isoformat(), "source": "Interactive Brokers"}
+
+
+def account_figures(slot, now, local):
+    """Live figures in USD, or None when there is no trustworthy recent figure."""
     acc, bp = os.environ.get("ACCOUNT_VALUE"), os.environ.get("BUYING_POWER")
     if acc and bp:
-        return float(acc), float(bp), "supplied (not live from broker)"
-    return EXAMPLE_ACCOUNT, EXAMPLE_ACCOUNT, "EXAMPLE ONLY: broker not connected"
+        return {"bp": float(bp), "account": float(acc), "gross": 0.0, "as_of": now.isoformat(), "source": "test figures"}
+    if local:
+        return None
+    name = f"buying_power_{slot.replace(' ', '_')}.json"
+    reply = retry(lambda: drive_call({"action": "read", "name": name}))
+    text = (reply or {}).get("content") or ""
+    if not text.strip():
+        log("no broker figures for this run: sizes left open")
+        return None
+    try:
+        return parse_broker_file(text, now)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        log(f"broker figures not used ({type(e).__name__}): sizes left open")   # never log the figures themselves
+        return None
+
+
+def sector_of(t):
+    """(sector, industry) from Yahoo, else Finnhub's industry, else (None, None). Display only."""
+    info = retry(lambda: yf.Ticker(t).info, attempts=2, waits=(3,)) or {}
+    if info.get("sector"):
+        return info["sector"], info.get("industry")
+    if FINNHUB_KEY:
+        r = retry(lambda: requests.get("https://finnhub.io/api/v1/stock/profile2", headers=FINNHUB_HEADERS,
+                                       params={"symbol": t.replace("-", ".")}, timeout=15), attempts=2, waits=(3,))
+        if r is not None and r.status_code == 200:
+            return r.json().get("finnhubIndustry") or None, None
+    return None, None
 
 
 def read_positions(local):
@@ -212,16 +260,20 @@ def read_positions(local):
 
 
 # ---------------------------------------------------------------- proposals and monitoring
-def build_proposal(t, sig, df, info, acc, bp, acc_src, gross_open, earn, earn_known):
+def build_proposal(t, sig, df, info, broker, gross_open, earn, earn_known):
     r = RULES
     last = df.iloc[-1]
     atr, ref = float(last["atr"]), float(last["Close"])
     side = "BUY" if sig == 1 else "SHORT"
     s = 1 if sig == 1 else -1
-    cap_sh = math.floor(r["mandate_cap_pct_bp"] * bp / ref)
-    room = r["max_gross_x_account"] * acc - gross_open
-    room_sh = max(0, math.floor(room / ref))
-    head = min(cap_sh, room_sh)
+    if broker:
+        cap_usd = r["mandate_cap_pct_bp"] * broker["bp"]
+        cap_sh = math.floor(cap_usd / ref)
+        room = r["max_gross_x_account"] * broker["account"] - gross_open
+        room_sh = max(0, math.floor(room / ref))
+        head = min(cap_sh, room_sh)
+    else:
+        cap_usd = cap_sh = room_sh = head = None
     blocks = []
     if not earn_known:
         blocks.append("earnings calendar unavailable")
@@ -229,13 +281,21 @@ def build_proposal(t, sig, df, info, acc, bp, acc_src, gross_open, earn, earn_kn
         blocks.append(f"earnings {earn} inside window")
     if side == "SHORT":
         blocks.append("borrow availability and fee not confirmed (broker not connected)")
-    if head < 2:
-        blocks.append("size under 2 shares: half for the take-profit rounds to 0")
-    if acc_src.startswith("EXAMPLE"):
-        blocks.append("size is an example: fetch buying power from broker first")
+    if head is None:
+        blocks.append("the size still has to be worked out from your live buying power")
+    elif room_sh < min(cap_sh, 2):
+        blocks.append("total positions are at or near the limit of 2x the account")
+    elif head == 0:
+        blocks.append(f"too small: 1% of buying power is ${cap_usd:,.2f}, less than one share")
+    elif head == 1:
+        blocks.append("size is only 1 share: half for the take-profit rounds to 0")
     reason = ("RSI dip<30 recovered >50, EMA20>100" if s == 1 else "RSI pop>70 fell <50, EMA20<100")
-    value = head * ref
-    line = (f"{side} | {t.replace('-', '.')} | {head} | MKT (ref ${ref:,.2f}) | ${value:,.0f} ({value / bp * 100:.1f}% BP) | {reason}")
+    if head is None:
+        size, value = "size not set", "max 1.0% BP"
+    else:
+        share = head * ref / broker["bp"] * 100 if broker["bp"] else 0
+        size, value = head, f"${head * ref:,.0f} ({share:.1f}% BP)"
+    line = f"{side} | {t.replace('-', '.')} | {size} | MKT (ref ${ref:,.2f}) | {value} | {reason}"
     return {
         "ticker": t.replace("-", "."), "side": side, "signal_candle": str(df.index[-1]),
         "signal_candle_close_time": str(last["end"]), "reference_price": round(ref, 2),
@@ -244,11 +304,13 @@ def build_proposal(t, sig, df, info, acc, bp, acc_src, gross_open, earn, earn_kn
         "shares_1pct_bp": cap_sh, "shares_room_under_2x": room_sh, "suggested_shares": head,
         "stop_reference_not_placed": round(ref - s * r["stop_atr"] * atr, 2),
         "take_profit_half": round(ref + s * r["tp1_atr"] * atr, 2),
-        "take_profit_shares": head // 2,
+        "take_profit_shares": None if head is None else head // 2,
         "trail_rule_report_only": f"after take-profit: breakeven, then {r['trail_atr']} ATR behind best price",
-        "loss_at_reference_stop_usd": round(head * r["stop_atr"] * atr, 0),
+        "loss_at_reference_stop_usd": None if head is None else round(head * r["stop_atr"] * atr, 0),
+        "loss_per_share_at_stop_usd": round(r["stop_atr"] * atr, 2), "size_cap_usd": None if cap_usd is None else round(cap_usd, 2),
         "market_cap_musd": info.get("mcap"), "adv20": info.get("adv20"), "earnings_date": earn,
-        "account_basis": acc_src, "blocked": blocks, "proposal_line": line,
+        "buying_power_usd": round(broker["bp"], 2) if broker else None, "buying_power_time": broker["as_of"] if broker else None,
+        "buying_power_source": broker["source"] if broker else None, "blocked": blocks, "proposal_line": line,
         "status": "PROPOSAL" if not blocks else "NOT READY: " + "; ".join(blocks),
     }
 
@@ -348,8 +410,11 @@ def write(result, local):
         lines.append("No trade: no signal on the latest completed 4-hour candle.")
     for p in result["proposals"]:
         lines += [f"- `{p['proposal_line']}`", f"  {p['status']}. Stop (reported, not placed) {p['stop_reference_not_placed']}; "
-                  f"take-profit half ({p['take_profit_shares']} sh) at {p['take_profit_half']}; "
+                  f"take-profit half ({'size not set' if p['take_profit_shares'] is None else str(p['take_profit_shares']) + ' sh'}) at {p['take_profit_half']}; "
                   f"ATR {p['atr14_4h']}; earnings {p['earnings_date'] or 'none in window'}"]
+    if result.get("signals"):
+        lines += ["", "All stocks that qualified: " + ", ".join(
+            f"{x['side']} {x['ticker']}" + (f" (left out: {x['left_out']})" if x["left_out"] else "") for x in result["signals"])]
     if result.get("skipped_earnings"):
         lines += ["", "Skipped for earnings: " + ", ".join(result["skipped_earnings"])]
     lines += ["", "## Open positions (report only)"]
@@ -389,7 +454,7 @@ def main():
         log("this scheduled run already finished: backup not needed")
         return
     result = {"run_time": now.strftime("%Y-%m-%d %H:%M"), "slot": slot_name(now), "status": "ok", "rules": RULES, "proposals": [],
-              "positions": [], "armed": [], "skipped_earnings": []}
+              "positions": [], "armed": [], "signals": [], "skipped_earnings": []}
     try:
         uni, src = load_universe(args, now)
     except (FileNotFoundError, RuntimeError) as e:
@@ -404,10 +469,12 @@ def main():
         result["status"] = f"degraded: {fail:.0%} of downloads failed, no proposals"
         write(result, args.local)
         return
-    acc, bp, acc_src = account_figures()
-    result["account_basis"] = acc_src
+    broker = account_figures(result["slot"], now, args.local)
+    result["account_basis"] = f"{broker['source']}, read {broker['as_of'][:16]} New York" if broker else "size not set: worked out in the project from live buying power"
     result["positions"] = [monitor(p, hourly, now) for p in positions]
     gross_open = sum(float(p.get("shares", 0)) * float(m.get("price") or p["entry"]) for p, m in zip(positions, result["positions"]))
+    if broker:
+        gross_open = max(gross_open, broker["gross"])   # the broker also sees positions this agent does not track
     held = {p["ticker"].replace(".", "-") for p in positions}
 
     signals, latest = [], None
@@ -430,7 +497,7 @@ def main():
             signals.append((t, sig, df))
     result["data_to"] = str(latest) if latest is not None else None
     # only signals on the most recent completed 4-hour candle are actionable
-    signals = [s for s in signals if s[2].index[-1] == latest and s[0] not in held]
+    signals = [s for s in signals if s[2].index[-1] == latest]
     if signals:
         start = latest.date()
         end = trading_days_ahead(start, RULES["earnings_skip_trading_days"])
@@ -440,14 +507,22 @@ def main():
         for t, sig, df in signals:
             sym = t.replace("-", ".")
             ed = earn.get(sym) if known else None
+            sector, industry = sector_of(t)
+            found = {"ticker": sym, "side": "BUY" if sig == 1 else "SHORT", "sector": sector, "left_out": None}
+            result["signals"].append(found)   # every stock that met the entry rules, strongest trend first
+            if t in held:
+                found["left_out"] = "already an open position"
+                continue
             if ed:
+                found["left_out"] = f"earnings on {datetime.fromisoformat(ed):%d/%m/%Y}"
                 result["skipped_earnings"].append(f"{sym} ({ed})")
                 continue
-            p = build_proposal(t, sig, df, uni[t], acc, bp, acc_src, gross_open, ed, known)
+            p = build_proposal(t, sig, df, uni[t], broker, gross_open, ed, known)
+            p["sector"], p["industry"] = sector, industry
             q = retry(lambda: finnhub_quote(sym), attempts=2, waits=(2,)) if FINNHUB_KEY else None
             p["check_price"], p["check_time"], p["check_source"] = q if q else (None, None, None)
             result["proposals"].append(p)
-            gross_open += p["suggested_shares"] * p["reference_price"]
+            gross_open += (p["suggested_shares"] or 0) * p["reference_price"]
             time.sleep(1.1)
     write(result, args.local)
     log(f"{len(result['proposals'])} proposals, {len(result['armed'])} armed setups, {len(result['positions'])} positions")
