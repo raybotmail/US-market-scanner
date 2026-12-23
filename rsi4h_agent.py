@@ -235,17 +235,17 @@ def account_figures(slot, now, local):
         return None
 
 
-def sector_of(t):
-    """(sector, industry) from Yahoo, else Finnhub's industry, else (None, None). Display only."""
+def company_of(t):
+    """{"name", "sector", "industry"} from Yahoo; Finnhub fills a missing name or sector. Display only."""
     info = retry(lambda: yf.Ticker(t).info, attempts=2, waits=(3,)) or {}
-    if info.get("sector"):
-        return info["sector"], info.get("industry")
-    if FINNHUB_KEY:
+    out = {"name": info.get("longName") or info.get("shortName"), "sector": info.get("sector"), "industry": info.get("industry")}
+    if FINNHUB_KEY and not (out["name"] and out["sector"]):
         r = retry(lambda: requests.get("https://finnhub.io/api/v1/stock/profile2", headers=FINNHUB_HEADERS,
                                        params={"symbol": t.replace("-", ".")}, timeout=15), attempts=2, waits=(3,))
         if r is not None and r.status_code == 200:
-            return r.json().get("finnhubIndustry") or None, None
-    return None, None
+            out["name"] = out["name"] or r.json().get("name") or None
+            out["sector"] = out["sector"] or r.json().get("finnhubIndustry") or None
+    return out
 
 
 def read_positions(local):
@@ -507,8 +507,9 @@ def main():
         for t, sig, df in signals:
             sym = t.replace("-", ".")
             ed = earn.get(sym) if known else None
-            sector, industry = sector_of(t)
-            found = {"ticker": sym, "side": "BUY" if sig == 1 else "SHORT", "sector": sector, "left_out": None}
+            company = company_of(t)
+            found = {"ticker": sym, "side": "BUY" if sig == 1 else "SHORT", "name": company["name"],
+                     "sector": company["sector"], "left_out": None}
             result["signals"].append(found)   # every stock that met the entry rules, strongest trend first
             if t in held:
                 found["left_out"] = "already an open position"
@@ -518,7 +519,7 @@ def main():
                 result["skipped_earnings"].append(f"{sym} ({ed})")
                 continue
             p = build_proposal(t, sig, df, uni[t], broker, gross_open, ed, known)
-            p["sector"], p["industry"] = sector, industry
+            p.update(company)
             q = retry(lambda: finnhub_quote(sym), attempts=2, waits=(2,)) if FINNHUB_KEY else None
             p["check_price"], p["check_time"], p["check_source"] = q if q else (None, None, None)
             result["proposals"].append(p)
