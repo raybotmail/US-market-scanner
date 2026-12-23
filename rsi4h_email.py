@@ -171,7 +171,7 @@ def text_body(result, props, alerts, problem, repeats, ran):
     if problem:
         out += ["PROBLEM: the run did not finish normally.", problem, ""]
     for p in props:
-        out += [p["proposal_line"], sector_line(p), "READY for your decision" if is_ready(p) else "NOT READY: " + "; ".join(reasons(p))]
+        out += [p["proposal_line"], *([p["name"]] if p.get("name") else []), sector_line(p), "READY for your decision" if is_ready(p) else "NOT READY: " + "; ".join(reasons(p))]
         out += [f"  {a}: {b} ({c})" for a, b, c in facts(p)]
         out += [entry_note(p), NEXT_STEP, ""]
     for m in alerts:
@@ -179,7 +179,7 @@ def text_body(result, props, alerts, problem, repeats, ran):
                 f"({m.get('pnl_pct')}%)"] + [f"  {a}" for a in m["alerts"]] + [""]
     if props:
         out += [qualified_title(result) + ":"] + [
-            f"  {x['side']} {x['ticker']}, {x['sector'] or 'sector not available'}" + (f". Left out: {x['left_out']}" if x["left_out"] else "")
+            f"  {x['side']} {x['ticker']}, " + (f"{x['name']}, " if x.get("name") else "") + (x["sector"] or "sector not available") + (f". Left out: {x['left_out']}" if x["left_out"] else "")
             for x in result.get("signals", [])] + [""]
     out.append(positions_line(result, alerts))
     out.append(watch_line(result))
@@ -220,7 +220,8 @@ def proposal_html(p):
             f'<td style="{FONT};font-size:26px;font-weight:bold;color:{INK}"><span style="background:{side_col};color:#ffffff;'
             f'font-size:15px;padding:5px 10px;border-radius:4px;vertical-align:middle">{e(p["side"])}</span>&nbsp; {e(p["ticker"])}</td>'
             f'<td align="right" style="{FONT};font-size:26px;font-weight:bold;color:{INK}">{e(money(p["reference_price"]))}</td></tr></table>')
-    head += f'<div style="color:{GREY};font-size:14px;margin-top:6px">{e(sector_line(p))}</div>'
+    name = f'<div style="color:{INK};font-size:16px;font-weight:bold">{e(p["name"])}</div>' if p.get("name") else ""
+    head += f'<div style="color:{GREY};font-size:14px;margin-top:6px">{name}{e(sector_line(p))}</div>'
     status = (f'<div style="background:{s_bg};color:{s_col};border-radius:6px;padding:10px 12px;margin:14px 0;font-size:14px">'
               f'<b>{"READY for your decision" if ready else "NOT READY"}</b>{why}</div>')
     rows = "".join(row(
@@ -238,10 +239,11 @@ def qualified_html(result):
     for x in result.get("signals", []):
         col = GREEN if x["side"] == "BUY" else RED
         note = f"Left out: {x['left_out']}" if x["left_out"] else "Details below"
+        name = f'<b style="color:{INK}">{e(x["name"])}</b><br>' if x.get("name") else ""
         cell = f"{FONT};padding:8px 8px 8px 0;border-top:1px solid {LINE};font-size:14px"
         rows += row(f'<td valign="top" style="{cell};color:{INK}"><b>{e(x["ticker"])}</b></td>'
                     f'<td valign="top" style="{cell};color:{col}"><b>{e(x["side"])}</b></td>'
-                    f'<td valign="top" style="{cell};color:{GREY}">{e(x["sector"] or "Sector not available")}<br>{e(note)}</td>')
+                    f'<td valign="top" style="{cell};color:{GREY}">{name}{e(x["sector"] or "Sector not available")}<br>{e(note)}</td>')
     return box(f'<div style="font-weight:bold;margin-bottom:10px">{e(qualified_title(result))}</div>'
                f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{rows}</table>')
 
